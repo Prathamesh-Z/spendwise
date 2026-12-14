@@ -6,7 +6,7 @@ otherwise falls back to a local SQLite file so it runs anywhere.
 Auth is JWT (HS256) with PBKDF2-hashed passwords.
 """
 import base64, hashlib, hmac, json, os, time
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -104,18 +104,33 @@ class LoginIn(BaseModel):
     email: EmailStr
     password: str
 
+CATEGORIES = {"Food","Travel","Shopping","Bills","Education","Entertainment","Health","Other"}
+
 class ExpenseIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
-    amount: float = Field(gt=0)
+    amount: float = Field(gt=0, le=10_000_000)
     category: str = Field(min_length=1, max_length=60)
     spent_on: Optional[date] = None
-    note: str = ""
+    note: str = Field(default="", max_length=300)
+
+    def clean(self):
+        self.title = self.title.strip()
+        self.category = self.category.strip().title()
+        self.note = self.note.strip()
+        if not self.title:
+            raise HTTPException(422, "Title cannot be blank")
+        if self.category not in CATEGORIES:
+            raise HTTPException(422, f"Category must be one of: {', '.join(sorted(CATEGORIES))}")
+        if self.spent_on and self.spent_on > date.today() + timedelta(days=1):
+            raise HTTPException(422, "Expense date cannot be in the future")
+        self.amount = round(self.amount, 2)
+        return self
 
 def expense_out(e: Expense) -> dict:
     return {"id": e.id, "title": e.title, "amount": e.amount, "category": e.category,
             "spent_on": e.spent_on.isoformat(), "note": e.note}
 
-app = FastAPI(title="SpendWise API", version="1.0.0")
+app = FastAPI(title="SpendWise API", version="1.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 @app.get("/health")
@@ -126,8 +141,13 @@ def health():
 def register(body: RegisterIn, db=Depends(get_db)):
     if db.query(User).filter_by(email=body.email.lower()).first():
         raise HTTPException(409, "Email already registered")
-    user = User(name=body.name, email=body.email.lower(), password_hash=hash_password(body.password))
-    db.add(user); db.commit(); db.refresh(user)
+    user = User(name=body.name.strip(), email=body.email.lower(), password_hash=hash_password(body.password))
+    db.add(user)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback(); raise HTTPException(409, "Email already registered")
+    db.refresh(user)
     return {"token": make_token(user.id), "user": {"id": user.id, "name": user.name, "email": user.email}}
 
 @app.post("/auth/login")
@@ -138,14 +158,19 @@ def login(body: LoginIn, db=Depends(get_db)):
     return {"token": make_token(user.id), "user": {"id": user.id, "name": user.name, "email": user.email}}
 
 @app.get("/expenses")
-def list_expenses(category: Optional[str] = None, user: User = Depends(current_user), db=Depends(get_db)):
+def list_expenses(category: Optional[str] = None, search: Optional[str] = None,
+                  limit: int = 100, user: User = Depends(current_user), db=Depends(get_db)):
     q = db.query(Expense).filter_by(user_id=user.id)
     if category:
-        q = q.filter_by(category=category)
-    return [expense_out(e) for e in q.order_by(Expense.spent_on.desc(), Expense.id.desc()).all()]
+        q = q.filter_by(category=category.strip().title())
+    if search:
+        q = q.filter(Expense.title.ilike(f"%{search.strip()}%"))
+    limit = max(1, min(limit, 500))
+    return [expense_out(e) for e in q.order_by(Expense.spent_on.desc(), Expense.id.desc()).limit(limit).all()]
 
 @app.post("/expenses", status_code=201)
 def create_expense(body: ExpenseIn, user: User = Depends(current_user), db=Depends(get_db)):
+    body.clean()
     e = Expense(user_id=user.id, title=body.title, amount=body.amount, category=body.category,
                 spent_on=body.spent_on or date.today(), note=body.note)
     db.add(e); db.commit(); db.refresh(e)
@@ -156,6 +181,7 @@ def update_expense(expense_id: int, body: ExpenseIn, user: User = Depends(curren
     e = db.query(Expense).filter_by(id=expense_id, user_id=user.id).first()
     if not e:
         raise HTTPException(404, "Expense not found")
+    body.clean()
     e.title, e.amount, e.category, e.note = body.title, body.amount, body.category, body.note
     if body.spent_on:
         e.spent_on = body.spent_on
@@ -176,5 +202,17 @@ def summary(user: User = Depends(current_user), db=Depends(get_db)):
     by_category = (db.query(Expense.category, func.sum(Expense.amount))
                    .filter_by(user_id=user.id).group_by(Expense.category)
                    .order_by(func.sum(Expense.amount).desc()).all())
+    today = date.today()
+    month_start = today.replace(day=1)
+    monthly = (db.query(func.coalesce(func.sum(Expense.amount), 0))
+               .filter(Expense.user_id == user.id, Expense.spent_on >= month_start).scalar())
+    cats = [{"category": c, "total": round(float(t), 2)} for c, t in by_category]
     return {"total_spent": round(float(total), 2), "expense_count": count,
-            "by_category": [{"category": c, "total": round(float(t), 2)} for c, t in by_category]}
+            "monthly_spent": round(float(monthly), 2),
+            "average_expense": round(float(total) / count, 2) if count else 0,
+            "top_category": cats[0]["category"] if cats else None,
+            "by_category": cats}
+
+@app.get("/")
+def root():
+    return {"service": "spendwise", "docs": "/docs", "health": "/health"}
