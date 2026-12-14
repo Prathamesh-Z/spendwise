@@ -6,9 +6,13 @@ on a dashboard.
 
 ## Features
 - JWT authentication (register / login) with PBKDF2-hashed passwords
-- Expense CRUD with categories, dates and notes
-- Category filter and recent-expenses list
-- Analytics summary: total spent, expense count, spending by category (bar chart)
+- Expense CRUD (create, edit, delete) with categories, dates and notes
+- Search + category filter on the recent-expenses list
+- Analytics summary: total spent, this-month total, average expense, top category,
+  spending by category (bar chart)
+- Input validation (positive amounts, known categories, no future dates),
+  per-user data isolation, expired-token handling
+- GitHub Actions CI: backend tests + frontend build on every push
 - PostgreSQL in production, SQLite fallback for local development
 
 ## Tech Stack
@@ -48,7 +52,7 @@ Open http://localhost:5173
 ### Tests
 ```bash
 cd backend
-pip install pytest httpx
+pip install -r requirements-dev.txt
 pytest -q
 ```
 
@@ -57,7 +61,7 @@ pytest -q
 |---|---|---|
 | POST | `/auth/register` | Create account, returns JWT |
 | POST | `/auth/login` | Log in, returns JWT |
-| GET | `/expenses?category=Food` | List expenses (optional filter) |
+| GET | `/expenses?category=Food&search=bus` | List expenses (filter + search) |
 | POST | `/expenses` | Add expense |
 | PUT | `/expenses/{id}` | Update expense |
 | DELETE | `/expenses/{id}` | Delete expense |
