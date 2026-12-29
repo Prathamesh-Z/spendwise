@@ -6,13 +6,20 @@ on a dashboard.
 
 ## Features
 - JWT authentication (register / login) with PBKDF2-hashed passwords
+- Role-based access control: `user` / `admin` roles (admins set via
+  `ADMIN_EMAILS`), admin-only platform overview at `GET /admin/overview`
+  (normal users get 403), admin panel in the UI for admin accounts
 - Expense CRUD (create, edit, delete) with categories, dates and notes
 - Search + category filter on the recent-expenses list
 - Analytics summary: total spent, this-month total, average expense, top category,
-  spending by category (bar chart)
+  spending by category (bar chart), served through an in-memory TTL cache
+  (60s default) that is invalidated on every expense create/update/delete -
+  the same get-or-compute + invalidate-on-write pattern a Redis cache uses
 - Input validation (positive amounts, known categories, no future dates),
   per-user data isolation, expired-token handling
-- GitHub Actions CI: backend tests + frontend build on every push
+- Docker: `docker compose up --build` runs frontend + backend + PostgreSQL
+- GitHub Actions CI workflow (`.github/workflows/ci.yml`): backend tests +
+  frontend build on every push
 - PostgreSQL in production, SQLite fallback for local development
 
 ## Tech Stack
@@ -20,6 +27,13 @@ on a dashboard.
 - **Backend:** Python, FastAPI, SQLAlchemy, Pydantic
 - **Database:** PostgreSQL (SQLite fallback locally)
 - **Auth:** JWT (HS256)
+
+## Run with Docker
+```bash
+docker compose up --build
+```
+Frontend: http://localhost:5173 - API: http://localhost:8000/docs
+Set `ADMIN_EMAILS=you@example.com` in your shell first to get the admin role.
 
 ## Run locally
 
@@ -65,13 +79,15 @@ pytest -q
 | POST | `/expenses` | Add expense |
 | PUT | `/expenses/{id}` | Update expense |
 | DELETE | `/expenses/{id}` | Delete expense |
-| GET | `/analytics/summary` | Totals and category breakdown |
+| GET | `/analytics/summary` | Totals and category breakdown (TTL-cached) |
+| GET | `/admin/overview` | Platform totals, admin role only (403 otherwise) |
 
 ## Project structure
 ```
 spendwise/
-  backend/    FastAPI app (main.py), requirements, tests
-  frontend/   React + Vite app
+  backend/    FastAPI app (main.py), requirements, tests, Dockerfile
+  frontend/   React + Vite app, Dockerfile (nginx serve)
+  docker-compose.yml   frontend + backend + PostgreSQL
 ```
 
 Built by Prathamesh Zende - BCA final year, YMIM Karad.

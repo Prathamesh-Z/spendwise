@@ -17,6 +17,7 @@ export default function App() {
   const [editing, setEditing] = useState(null)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [admin, setAdmin] = useState(null)
 
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
 
@@ -32,6 +33,10 @@ export default function App() {
       const [e, s] = await Promise.all([er.json(), sr.json()])
       if (Array.isArray(e)) setExpenses(e)
       if (s && Array.isArray(s.by_category)) setSummary(s)
+      if (user?.role === 'admin') {
+        const ar = await fetch(`${API}/admin/overview`, { headers })
+        if (ar.ok) setAdmin(await ar.json())
+      }
     } catch {
       setError('Cannot reach backend. Is uvicorn running on port 8000?')
     } finally { setLoading(false) }
@@ -92,7 +97,7 @@ export default function App() {
 
   function logout() {
     localStorage.removeItem('spendwise_token'); localStorage.removeItem('spendwise_user')
-    setToken(''); setUser(null); setExpenses([]); setSummary(null)
+    setToken(''); setUser(null); setExpenses([]); setSummary(null); setAdmin(null)
   }
 
   if (!token) return (
@@ -132,6 +137,13 @@ export default function App() {
         <div className="card"><span>This month</span><strong>Rs. {summary?.monthly_spent?.toLocaleString('en-IN') ?? 0}</strong></div>
         <div className="card"><span>Top category</span><strong>{summary?.top_category || categories[0]?.category || '-'}</strong></div>
       </section>
+
+      {user?.role === 'admin' && admin && (
+        <section className="card">
+          <h2>Admin overview</h2>
+          <p className="sub">Platform totals (admin role only): {admin.total_users} users, {admin.total_expenses} expenses, Rs. {admin.total_amount?.toLocaleString('en-IN')} tracked.</p>
+        </section>
+      )}
 
       <section className="grid">
         <form onSubmit={addExpense} className="card">

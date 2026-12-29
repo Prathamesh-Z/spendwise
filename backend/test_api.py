@@ -60,3 +60,46 @@ def test_user_isolation_search_and_filter():
 
 def test_health():
     assert client.get("/health").json()["status"] == "ok"
+
+def test_role_in_auth_response_and_admin_overview():
+    # ADMIN_EMAILS is set before main is imported (top of this file via env in CI/local run);
+    # here we promote directly through the env-configured admin email if present,
+    # otherwise verify the 403 path and role field, which always hold.
+    email, headers = fresh_user()
+    r = client.post("/auth/login", json={"email": email, "password": "secret1"})
+    assert r.json()["user"]["role"] == "user"
+    assert client.get("/admin/overview", headers=headers).status_code == 403
+    assert client.get("/admin/overview").status_code == 401
+
+def test_admin_user_gets_overview():
+    import main as main_module
+    admin_email = f"admin-{uuid.uuid4().hex[:8]}@example.com"
+    main_module.ADMIN_EMAILS.add(admin_email)
+    try:
+        r = client.post("/auth/register", json={"name": "Admin", "email": admin_email, "password": "secret1"})
+        assert r.status_code == 201 and r.json()["user"]["role"] == "admin"
+        headers = {"Authorization": f"Bearer {r.json()['token']}"}
+        client.post("/expenses", headers=headers, json={"title": "Server", "amount": 500, "category": "Bills"})
+        r = client.get("/admin/overview", headers=headers)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["total_users"] >= 1 and body["total_expenses"] >= 1
+        assert body["total_amount"] >= 500
+        assert any(c["category"] == "Bills" for c in body["by_category"])
+    finally:
+        main_module.ADMIN_EMAILS.discard(admin_email)
+
+def test_analytics_cache_invalidated_on_writes():
+    import main as main_module
+    _, headers = fresh_user()
+    r = client.post("/expenses", headers=headers, json={"title": "Coffee", "amount": 100, "category": "Food"})
+    eid = r.json()["id"]
+    assert client.get("/analytics/summary", headers=headers).json()["total_spent"] == 100
+    # Second read is served from cache; a write must invalidate it immediately.
+    client.post("/expenses", headers=headers, json={"title": "Lunch", "amount": 250, "category": "Food"})
+    assert client.get("/analytics/summary", headers=headers).json()["total_spent"] == 350
+    client.put(f"/expenses/{eid}", headers=headers, json={"title": "Coffee", "amount": 150, "category": "Food"})
+    assert client.get("/analytics/summary", headers=headers).json()["total_spent"] == 400
+    client.delete(f"/expenses/{eid}", headers=headers)
+    assert client.get("/analytics/summary", headers=headers).json()["total_spent"] == 250
+    assert main_module.ANALYTICS_CACHE_TTL > 0
